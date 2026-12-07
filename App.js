@@ -43,6 +43,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [isSignup, setIsSignup] = useState(true);
+
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -55,12 +56,17 @@ export default function App() {
   const [productImage, setProductImage] = useState(null);
   const [productStatus, setProductStatus] = useState('');
 
+  // MESSAGERIE
+  const [conversations, setConversations] = useState([]);
+  const [selectedConversation, setSelectedConversation] = useState(null);
+  const [messages, setMessages] = useState([]);
   const [message, setMessage] = useState('');
-  const [messages, setMessages] = useState([
-    { from: 'RAS MARKET', text: 'Bienvenue sur RAS MARKET ! 👋' },
-  ]);
+  const [messageLoading, setMessageLoading] = useState(false);
 
   const categories = ['Tout', 'Vêtements', 'Accessoires'];
+
+  const user = session?.user;
+  const userRole = user?.user_metadata?.role || 'client';
 
   useEffect(() => {
     const { data: listener } = supabase.auth.onAuthStateChange(
@@ -75,13 +81,23 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  useEffect(() => {
+    if (user?.id) {
+      loadConversations();
+    } else {
+      setConversations([]);
+      setMessages([]);
+      setSelectedConversation(null);
+    }
+  }, [user?.id]);
+
   async function checkSession() {
     const { data, error } = await supabase.auth.getSession();
     if (!error) setSession(data.session);
     setLoading(false);
   }
 
-  // CHARGER LES ARTICLES DEPUIS SUPABASE
+  // CHARGER LES ARTICLES
   async function loadProducts() {
     const { data, error } = await supabase
       .from('products')
@@ -89,7 +105,7 @@ export default function App() {
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.log('Erreur de chargement des articles :', error.message);
+      console.log('Erreur articles :', error.message);
       return;
     }
 
@@ -99,7 +115,6 @@ export default function App() {
         .map(p => ({
           ...p,
           id: String(p.id),
-          name: p.name,
           price: Number(p.price),
           image_url: p.image_url || null,
           emoji: p.category === 'Accessoires' ? '👜' : '👕',
@@ -112,12 +127,13 @@ export default function App() {
   // CHOISIR UNE PHOTO
   async function chooseProductImage() {
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
 
       if (!permission.granted) {
         Alert.alert(
           'Autorisation nécessaire',
-          'Autorise RAS MARKET à accéder à tes photos pour choisir une image.'
+          'Autorise RAS MARKET à accéder à tes photos.'
         );
         return;
       }
@@ -129,23 +145,22 @@ export default function App() {
         quality: 0.8,
       });
 
-      if (!result.canceled && result.assets && result.assets.length > 0) {
+      if (!result.canceled && result.assets?.length > 0) {
         setProductImage(result.assets[0]);
-        setProductStatus('Photo sélectionnée. Tu peux ajouter ton article.');
+        setProductStatus('Photo sélectionnée.');
       }
     } catch (error) {
-      Alert.alert('Erreur', 'Impossible d’ouvrir la galerie : ' + error.message);
+      Alert.alert('Erreur', error.message);
     }
   }
 
-  // ENVOYER LA PHOTO DANS LE BUCKET product-images
+  // ENVOYER LA PHOTO
   async function uploadProductImage() {
     if (!productImage || !user) {
-      throw new Error('Aucune photo sélectionnée ou utilisateur non connecté.');
+      throw new Error('Photo manquante ou utilisateur non connecté.');
     }
 
     const asset = productImage;
-
     const extension = (
       asset.fileName || asset.uri.split('.').pop() || 'jpg'
     )
@@ -163,11 +178,7 @@ export default function App() {
       fileBody = asset.file;
     } else {
       const response = await fetch(asset.uri);
-
-      if (!response.ok) {
-        throw new Error('Impossible de lire la photo sélectionnée.');
-      }
-
+      if (!response.ok) throw new Error('Impossible de lire la photo.');
       fileBody = await response.arrayBuffer();
     }
 
@@ -185,15 +196,20 @@ export default function App() {
       .getPublicUrl(filePath);
 
     if (!data?.publicUrl) {
-      throw new Error("Impossible de récupérer l'adresse de la photo.");
+      throw new Error('Impossible de récupérer la photo.');
     }
 
     return data.publicUrl;
   }
 
-  // INSCRIPTION CLIENT OU VENDEUR
+  // INSCRIPTION
   async function signUp() {
-    if (!fullName.trim() || !phone.trim() || !email.trim() || password.length < 6) {
+    if (
+      !fullName.trim() ||
+      !phone.trim() ||
+      !email.trim() ||
+      password.length < 6
+    ) {
       Alert.alert(
         'Informations manquantes',
         'Entre ton nom, ton téléphone, ton e-mail et un mot de passe de 6 caractères minimum.'
@@ -224,14 +240,14 @@ export default function App() {
 
     if (data.session) {
       setSession(data.session);
-      Alert.alert('Bienvenue !', 'Ton compte RAS MARKET est créé.');
       setPage('Accueil');
+      Alert.alert('Bienvenue !', 'Ton compte est créé.');
     } else {
+      setIsSignup(false);
       Alert.alert(
         'Inscription enregistrée',
         'Vérifie ton e-mail pour confirmer ton compte, puis connecte-toi.'
       );
-      setIsSignup(false);
     }
   }
 
@@ -257,16 +273,14 @@ export default function App() {
     }
 
     setSession(data.session);
-    Alert.alert('Connexion réussie', 'Bienvenue sur RAS MARKET !');
     setPage('Accueil');
+    Alert.alert('Connexion réussie', 'Bienvenue sur RAS MARKET !');
   }
 
-  // ACTIVATION DU COMPTE VENDEUR
+  // ACTIVATION VENDEUR
   async function repairSellerAccount() {
-    const currentUser = session?.user;
-
-    if (!currentUser) {
-      Alert.alert('Connexion nécessaire', 'Connecte-toi à ton compte.');
+    if (!user) {
+      Alert.alert('Connexion nécessaire', 'Connecte-toi.');
       return;
     }
 
@@ -274,24 +288,18 @@ export default function App() {
 
     try {
       const { data, error } = await supabase.auth.updateUser({
-        data: {
-          role: 'seller',
-        },
+        data: { role: 'seller' },
       });
 
-      if (error) {
-        Alert.alert('Erreur d’activation', error.message);
-        return;
-      }
+      if (error) throw error;
 
       if (data.user) {
-        setSession(current => current
-          ? { ...current, user: data.user }
-          : current
+        setSession(current =>
+          current ? { ...current, user: data.user } : current
         );
       }
 
-      Alert.alert('Félicitations !', 'Ton compte vendeur est activé.');
+      Alert.alert('Compte vendeur', 'Ton compte vendeur est activé.');
     } catch (error) {
       Alert.alert('Erreur', error.message);
     } finally {
@@ -310,26 +318,30 @@ export default function App() {
 
     setSession(null);
     setPage('Accueil');
-    Alert.alert('Déconnexion', 'Tu es déconnecté.');
+    setSelectedConversation(null);
+    setMessages([]);
   }
 
-  const user = session?.user;
-  const userRole = user?.user_metadata?.role || 'client';
-
+  // FILTRAGE
   const filtered = products.filter(p =>
     p.name.toLowerCase().includes(search.toLowerCase()) &&
     (category === 'Tout' || p.category === category)
   );
 
-  const total = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const total = cart.reduce(
+    (sum, item) => sum + item.price * item.qty,
+    0
+  );
 
-  // AJOUT AU PANIER
+  // PANIER
   function addToCart(product) {
     const found = cart.find(item => item.id === product.id);
 
     if (found) {
       setCart(cart.map(item =>
-        item.id === product.id ? { ...item, qty: item.qty + 1 } : item
+        item.id === product.id
+          ? { ...item, qty: item.qty + 1 }
+          : item
       ));
     } else {
       setCart([...cart, { ...product, qty: 1 }]);
@@ -342,10 +354,10 @@ export default function App() {
     setCart(cart.filter(item => item.id !== id));
   }
 
-  // AJOUT D'UN PRODUIT AVEC PHOTO
+  // AJOUTER UN ARTICLE
   async function addProduct() {
     if (!user) {
-      setProductStatus('Connecte-toi à ton compte pour ajouter un article.');
+      setProductStatus('Connecte-toi pour ajouter un article.');
       setPage('Compte');
       return;
     }
@@ -356,40 +368,34 @@ export default function App() {
     }
 
     if (!productName.trim()) {
-      setProductStatus("Erreur : entre le nom de ton article.");
+      setProductStatus('Entre le nom de ton article.');
       return;
     }
 
     const price = Number(productPrice);
 
     if (!productPrice || !Number.isFinite(price) || price <= 0) {
-      setProductStatus('Erreur : entre un prix valide en FCFA.');
+      setProductStatus('Entre un prix valide en FCFA.');
       return;
     }
 
     setUploading(true);
-    setProductStatus('Enregistrement de ton article en cours...');
+    setProductStatus('Enregistrement en cours...');
 
     try {
       let imageUrl = null;
 
       if (productImage) {
-        setProductStatus('Envoi de la photo en cours...');
+        setProductStatus('Envoi de la photo...');
         imageUrl = await uploadProductImage();
-
-        if (!imageUrl) {
-          throw new Error("La photo n'a pas pu être envoyée.");
-        }
       }
-
-      setProductStatus('Enregistrement dans la boutique...');
 
       const { error } = await supabase
         .from('products')
         .insert({
           seller_id: user.id,
           name: productName.trim(),
-          price: price,
+          price,
           category: productCategory,
           description: '',
           image_url: imageUrl,
@@ -402,45 +408,131 @@ export default function App() {
       setProductImage(null);
 
       await loadProducts();
-
-      setProductStatus('Succès ! Ton article a été ajouté à RAS MARKET.');
+      setProductStatus('Succès ! Ton article est publié.');
     } catch (error) {
-      setProductStatus(
-        'Erreur d’ajout : ' + (error.message || 'Une erreur est survenue.')
-      );
+      setProductStatus('Erreur : ' + error.message);
     } finally {
       setUploading(false);
     }
   }
 
-  // PAIEMENT
-  function pay(method) {
-    if (cart.length === 0) {
-      Alert.alert('Panier vide', 'Ajoute d’abord un article.');
+  // CHARGER LES CONVERSATIONS
+  async function loadConversations() {
+    if (!user) return;
+
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.log('Erreur conversations :', error.message);
       return;
     }
 
-    Alert.alert(
-      'Paiement',
-      `Mode choisi : ${method}\nMontant : ${money(total)}\n\nLe paiement réel devra être connecté avec le prestataire.`
-    );
+    const grouped = new Map();
+
+    (data || []).forEach(item => {
+      const otherId =
+        item.sender_id === user.id
+          ? item.receiver_id
+          : item.sender_id;
+
+      if (!grouped.has(otherId)) {
+        grouped.set(otherId, {
+          id: otherId,
+          lastMessage: item.content,
+          date: item.created_at,
+        });
+      }
+    });
+
+    setConversations(Array.from(grouped.values()));
   }
 
-  // MESSAGERIE
-  function sendMessage() {
-    if (!message.trim()) return;
+  // OUVRIR UNE CONVERSATION
+  async function openConversation(receiverId, name = 'Conversation') {
+    if (!user) {
+      Alert.alert(
+        'Connexion nécessaire',
+        'Connecte-toi pour contacter un vendeur.'
+      );
+      setPage('Compte');
+      return;
+    }
 
-    setMessages([
-      ...messages,
-      { from: 'Vous', text: message },
-    ]);
+    if (!receiverId) {
+      Alert.alert('Indisponible', 'Ce vendeur ne possède pas encore de compte associé à cet article.');
+      return;
+    }
+
+    if (receiverId === user.id) {
+      Alert.alert('Information', 'Tu ne peux pas contacter ton propre compte.');
+      return;
+    }
+
+    setSelectedConversation({
+      id: receiverId,
+      name,
+    });
+
+    setPage('Conversation');
+    await loadConversation(receiverId);
+  }
+
+  // CHARGER LES MESSAGES D'UNE CONVERSATION
+  async function loadConversation(otherId) {
+    if (!user || !otherId) return;
+
+    setMessageLoading(true);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .or(
+        `and(sender_id.eq.${user.id},receiver_id.eq.${otherId}),and(sender_id.eq.${otherId},receiver_id.eq.${user.id})`
+      )
+      .order('created_at', { ascending: true });
+
+    setMessageLoading(false);
+
+    if (error) {
+      Alert.alert('Erreur de messagerie', error.message);
+      return;
+    }
+
+    setMessages(data || []);
+  }
+
+  // ENVOYER UN MESSAGE
+  async function sendMessage() {
+    if (!user || !selectedConversation) return;
+
+    const content = message.trim();
+
+    if (!content) return;
+
+    setMessageLoading(true);
+
+    const { error } = await supabase
+      .from('messages')
+      .insert({
+        sender_id: user.id,
+        receiver_id: selectedConversation.id,
+        content,
+      });
+
+    setMessageLoading(false);
+
+    if (error) {
+      Alert.alert('Envoi impossible', error.message);
+      return;
+    }
 
     setMessage('');
-
-    Alert.alert(
-      'Message de démonstration',
-      'La messagerie entre clients et vendeurs sera connectée à Supabase dans une prochaine étape.'
-    );
+    await loadConversation(selectedConversation.id);
+    await loadConversations();
   }
 
   // EN-TÊTE
@@ -464,7 +556,7 @@ export default function App() {
     );
   }
 
-  // CARTE PRODUIT
+  // CARTE ARTICLE
   function ProductCard({ item }) {
     return (
       <View style={styles.productCard}>
@@ -489,6 +581,13 @@ export default function App() {
         >
           <Text style={styles.addButtonText}>Ajouter au panier</Text>
         </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.contactButton}
+          onPress={() => openConversation(item.seller_id, 'Vendeur')}
+        >
+          <Text style={styles.contactText}>Contacter le vendeur 💬</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -500,7 +599,6 @@ export default function App() {
         <View style={styles.banner}>
           <Text style={styles.bannerSmall}>BIENVENUE CHEZ</Text>
           <Text style={styles.bannerTitle}>RAS MARKET</Text>
-
           <Text style={styles.bannerDescription}>
             Découvrez vos vêtements et accessoires préférés.
           </Text>
@@ -519,7 +617,10 @@ export default function App() {
           {categories.map(c => (
             <TouchableOpacity
               key={c}
-              style={[styles.category, category === c && styles.categoryActive]}
+              style={[
+                styles.category,
+                category === c && styles.categoryActive
+              ]}
               onPress={() => {
                 setCategory(c);
                 setPage('Boutique');
@@ -564,7 +665,10 @@ export default function App() {
           {categories.map(c => (
             <TouchableOpacity
               key={c}
-              style={[styles.category, category === c && styles.categoryActive]}
+              style={[
+                styles.category,
+                category === c && styles.categoryActive
+              ]}
               onPress={() => setCategory(c)}
             >
               <Text style={[
@@ -606,7 +710,6 @@ export default function App() {
                   <Image
                     source={{ uri: item.image_url }}
                     style={styles.cartPhoto}
-                    resizeMode="cover"
                   />
                 ) : (
                   <Text style={{ fontSize: 30 }}>{item.emoji}</Text>
@@ -629,22 +732,17 @@ export default function App() {
               <Text style={styles.totalText}>Total : {money(total)}</Text>
             </View>
 
-            <Text style={styles.sectionTitle}>
-              Choisir un moyen de paiement
+            <Text style={styles.mutedText}>
+              Pour acheter un article, contacte directement son vendeur depuis la boutique.
             </Text>
 
             <TouchableOpacity
-              style={styles.payButton}
-              onPress={() => pay('NITA')}
+              style={styles.mainButton}
+              onPress={() => setPage('Boutique')}
             >
-              <Text style={styles.payText}>Payer avec NITA</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.payButton}
-              onPress={() => pay('AmanaTa')}
-            >
-              <Text style={styles.payText}>Payer avec AmanaTa</Text>
+              <Text style={styles.mainButtonText}>
+                Retourner à la boutique
+              </Text>
             </TouchableOpacity>
           </>
         )}
@@ -652,27 +750,117 @@ export default function App() {
     );
   }
 
-  // MESSAGERIE
+  // LISTE DES CONVERSATIONS
   function Messages() {
     return (
-      <View style={{ flex: 1 }}>
-        <Text style={styles.pageTitle}>Messagerie</Text>
+      <ScrollView>
+        <Text style={styles.pageTitle}>Ma messagerie 💬</Text>
 
-        <Text style={styles.mutedText}>
-          Discute avec les vendeurs sur RAS MARKET.
-        </Text>
+        {!user ? (
+          <Text style={styles.empty}>
+            Connecte-toi pour consulter tes conversations.
+          </Text>
+        ) : (
+          <>
+            <TouchableOpacity
+              style={styles.outlineButton}
+              onPress={loadConversations}
+            >
+              <Text style={styles.outlineButtonText}>
+                Actualiser les messages ↻
+              </Text>
+            </TouchableOpacity>
+
+            {conversations.length === 0 ? (
+              <Text style={styles.empty}>
+                Aucune conversation pour le moment.
+                {'\n'}Contacte un vendeur depuis la boutique pour commencer.
+              </Text>
+            ) : (
+              conversations.map(item => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={styles.conversationCard}
+                  onPress={() => openConversation(item.id, 'Conversation')}
+                >
+                  <Text style={styles.conversationTitle}>
+                    💬 Conversation
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {item.lastMessage}
+                  </Text>
+                  <Text style={styles.smallText}>
+                    Identifiant : {item.id.slice(0, 8)}...
+                  </Text>
+                </TouchableOpacity>
+              ))
+            )}
+          </>
+        )}
+      </ScrollView>
+    );
+  }
+
+  // CONVERSATION
+  function Conversation() {
+    if (!user || !selectedConversation) {
+      return (
+        <View>
+          <Text style={styles.empty}>Aucune conversation sélectionnée.</Text>
+          <TouchableOpacity
+            style={styles.mainButton}
+            onPress={() => setPage('Messages')}
+          >
+            <Text style={styles.mainButtonText}>Retour aux messages</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    return (
+      <View style={{ flex: 1 }}>
+        <View style={styles.conversationHeader}>
+          <TouchableOpacity onPress={() => setPage('Messages')}>
+            <Text style={styles.backText}>← Retour</Text>
+          </TouchableOpacity>
+
+          <Text style={styles.conversationTitle}>
+            {selectedConversation.name}
+          </Text>
+
+          <TouchableOpacity
+            onPress={() => loadConversation(selectedConversation.id)}
+          >
+            <Text style={styles.backText}>Actualiser ↻</Text>
+          </TouchableOpacity>
+        </View>
+
+        {messageLoading && (
+          <ActivityIndicator color={COLORS.brown} />
+        )}
 
         <ScrollView style={styles.messageArea}>
-          {messages.map((m, i) => (
+          {messages.length === 0 && (
+            <Text style={styles.empty}>
+              Début de votre conversation. Envoie ton premier message !
+            </Text>
+          )}
+
+          {messages.map(m => (
             <View
-              key={i}
+              key={m.id}
               style={[
                 styles.messageBubble,
-                m.from === 'Vous' && styles.myMessage
+                m.sender_id === user.id && styles.myMessage
               ]}
             >
-              <Text style={styles.messageSender}>{m.from}</Text>
-              <Text>{m.text}</Text>
+              <Text style={styles.messageSender}>
+                {m.sender_id === user.id ? 'Vous' : 'Correspondant'}
+              </Text>
+              <Text style={styles.messageContent}>{m.content}</Text>
+              <Text style={styles.messageDate}>
+                {new Date(m.created_at).toLocaleString('fr-FR')}
+              </Text>
             </View>
           ))}
         </ScrollView>
@@ -683,11 +871,13 @@ export default function App() {
             placeholder="Écrire un message..."
             value={message}
             onChangeText={setMessage}
+            multiline
           />
 
           <TouchableOpacity
             style={styles.sendButton}
             onPress={sendMessage}
+            disabled={messageLoading}
           >
             <Text style={{ color: 'white', fontWeight: 'bold' }}>
               Envoyer
@@ -707,23 +897,22 @@ export default function App() {
 
           <View style={styles.accountCard}>
             <Text style={{ fontSize: 42 }}>👤</Text>
-
             <Text style={styles.productName}>
               {user.user_metadata?.full_name || 'Bienvenue'}
             </Text>
-
             <Text style={styles.mutedText}>{user.email}</Text>
-
             <Text style={styles.mutedText}>
               Téléphone : {user.user_metadata?.phone || 'Non renseigné'}
             </Text>
-
             <Text style={styles.mutedText}>
               Type de compte : {userRole === 'seller' ? 'Vendeur' : 'Client'}
             </Text>
           </View>
 
-          <TouchableOpacity style={styles.mainButton} onPress={signOut}>
+          <TouchableOpacity
+            style={styles.mainButton}
+            onPress={signOut}
+          >
             <Text style={styles.mainButtonText}>Se déconnecter</Text>
           </TouchableOpacity>
         </ScrollView>
@@ -737,7 +926,9 @@ export default function App() {
         <View style={styles.accountCard}>
           <Text style={{ fontSize: 42 }}>👤</Text>
           <Text style={styles.productName}>Bienvenue sur RAS MARKET</Text>
-          <Text style={styles.mutedText}>Crée ton compte ou connecte-toi.</Text>
+          <Text style={styles.mutedText}>
+            Crée ton compte ou connecte-toi.
+          </Text>
         </View>
 
         {isSignup && (
@@ -760,25 +951,20 @@ export default function App() {
             <Text style={styles.mutedText}>Type de compte</Text>
 
             <View style={styles.roleRow}>
-              <TouchableOpacity
-                style={[
-                  styles.roleButton,
-                  accountRole === 'client' && styles.roleActive
-                ]}
-                onPress={() => setAccountRole('client')}
-              >
-                <Text style={styles.roleText}>Client</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.roleButton,
-                  accountRole === 'seller' && styles.roleActive
-                ]}
-                onPress={() => setAccountRole('seller')}
-              >
-                <Text style={styles.roleText}>Vendeur</Text>
-              </TouchableOpacity>
+              {['client', 'seller'].map(role => (
+                <TouchableOpacity
+                  key={role}
+                  style={[
+                    styles.roleButton,
+                    accountRole === role && styles.roleActive
+                  ]}
+                  onPress={() => setAccountRole(role)}
+                >
+                  <Text style={styles.roleText}>
+                    {role === 'client' ? 'Client' : 'Vendeur'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </View>
           </>
         )}
@@ -830,7 +1016,6 @@ export default function App() {
       return (
         <View>
           <Text style={styles.pageTitle}>Espace vendeur</Text>
-
           <Text style={styles.empty}>
             Connecte-toi à un compte vendeur pour continuer.
           </Text>
@@ -843,7 +1028,9 @@ export default function App() {
               setPage('Compte');
             }}
           >
-            <Text style={styles.mainButtonText}>Créer un compte vendeur</Text>
+            <Text style={styles.mainButtonText}>
+              Créer un compte vendeur
+            </Text>
           </TouchableOpacity>
         </View>
       );
@@ -853,7 +1040,6 @@ export default function App() {
       return (
         <View>
           <Text style={styles.pageTitle}>Espace vendeur</Text>
-
           <Text style={styles.empty}>
             Ton compte n'est pas encore reconnu comme vendeur.
           </Text>
@@ -881,6 +1067,15 @@ export default function App() {
             Ajoute tes vêtements et accessoires.
           </Text>
         </View>
+
+        <TouchableOpacity
+          style={styles.mainButton}
+          onPress={() => setPage('Messages')}
+        >
+          <Text style={styles.mainButtonText}>
+            💬 Voir mes conversations
+          </Text>
+        </TouchableOpacity>
 
         <Text style={styles.sectionTitle}>Ajouter un article</Text>
 
@@ -958,12 +1153,13 @@ export default function App() {
     );
   }
 
-  // NAVIGATION DES PAGES
+  // NAVIGATION
   const pages = {
     Accueil: <Home />,
     Boutique: <Shop />,
     Panier: <Cart />,
     Messages: <Messages />,
+    Conversation: <Conversation />,
     Compte: <Account />,
     Vendeur: <Seller />,
   };
@@ -972,9 +1168,7 @@ export default function App() {
     return (
       <SafeAreaView style={styles.safe}>
         <ActivityIndicator size="large" color={COLORS.brown} />
-        <Text style={styles.mutedText}>
-          Chargement de RAS MARKET...
-        </Text>
+        <Text style={styles.mutedText}>Chargement de RAS MARKET...</Text>
       </SafeAreaView>
     );
   }
@@ -1002,7 +1196,6 @@ export default function App() {
             onPress={() => setPage(name)}
           >
             <Text style={{ fontSize: 19 }}>{emoji}</Text>
-
             <Text style={[
               styles.navText,
               page === name && styles.navActive
@@ -1021,7 +1214,7 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: COLORS.beige,
-    paddingTop: 25
+    paddingTop: 25,
   },
 
   header: {
@@ -1036,66 +1229,66 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 23,
     fontWeight: '900',
-    letterSpacing: 1
+    letterSpacing: 1,
   },
 
   tagline: {
     color: COLORS.light,
-    fontSize: 11
+    fontSize: 11,
   },
 
   cartButton: {
     backgroundColor: COLORS.light,
     padding: 10,
-    borderRadius: 12
+    borderRadius: 12,
   },
 
   cartText: {
     color: COLORS.dark,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   content: {
     flex: 1,
-    padding: 14
+    padding: 14,
   },
 
   banner: {
     backgroundColor: COLORS.brown,
     padding: 25,
     borderRadius: 20,
-    marginBottom: 20
+    marginBottom: 20,
   },
 
   bannerSmall: {
     color: COLORS.light,
     fontSize: 12,
-    letterSpacing: 2
+    letterSpacing: 2,
   },
 
   bannerTitle: {
     color: COLORS.white,
     fontSize: 34,
     fontWeight: '900',
-    marginVertical: 8
+    marginVertical: 8,
   },
 
   bannerDescription: {
     color: COLORS.white,
     fontSize: 14,
-    marginBottom: 18
+    marginBottom: 18,
   },
 
   bannerButton: {
     backgroundColor: COLORS.beige,
     padding: 12,
     borderRadius: 10,
-    alignSelf: 'flex-start'
+    alignSelf: 'flex-start',
   },
 
   bannerButtonText: {
     color: COLORS.brown,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   sectionTitle: {
@@ -1103,14 +1296,14 @@ const styles = StyleSheet.create({
     fontSize: 19,
     fontWeight: 'bold',
     marginTop: 20,
-    marginBottom: 12
+    marginBottom: 12,
   },
 
   pageTitle: {
     color: COLORS.dark,
     fontSize: 25,
     fontWeight: '900',
-    marginBottom: 15
+    marginBottom: 15,
   },
 
   category: {
@@ -1119,22 +1312,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderRadius: 20,
     marginRight: 8,
-    marginBottom: 12
+    marginBottom: 12,
   },
 
   categoryActive: {
-    backgroundColor: COLORS.brown
+    backgroundColor: COLORS.brown,
   },
 
   categoryText: {
     color: COLORS.dark,
-    fontWeight: '600'
+    fontWeight: '600',
   },
 
   productGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between'
+    justifyContent: 'space-between',
   },
 
   productCard: {
@@ -1142,7 +1335,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     padding: 10,
     borderRadius: 15,
-    marginBottom: 12
+    marginBottom: 12,
   },
 
   productImage: {
@@ -1151,12 +1344,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    overflow: 'hidden'
+    overflow: 'hidden',
   },
 
   productPhoto: {
     width: '100%',
-    height: '100%'
+    height: '100%',
   },
 
   selectedPhoto: {
@@ -1164,25 +1357,25 @@ const styles = StyleSheet.create({
     height: 190,
     borderRadius: 12,
     marginBottom: 12,
-    backgroundColor: COLORS.light
+    backgroundColor: COLORS.light,
   },
 
   cartPhoto: {
     width: 48,
     height: 48,
-    borderRadius: 8
+    borderRadius: 8,
   },
 
   productName: {
     color: COLORS.dark,
     fontWeight: 'bold',
-    marginTop: 8
+    marginTop: 8,
   },
 
   productPrice: {
     color: COLORS.brown,
     fontWeight: 'bold',
-    marginTop: 5
+    marginTop: 5,
   },
 
   addButton: {
@@ -1190,20 +1383,34 @@ const styles = StyleSheet.create({
     padding: 9,
     borderRadius: 9,
     marginTop: 10,
-    alignItems: 'center'
+    alignItems: 'center',
   },
 
   addButtonText: {
     color: COLORS.white,
     fontSize: 11,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
+  },
+
+  contactButton: {
+    backgroundColor: COLORS.light,
+    padding: 9,
+    borderRadius: 9,
+    marginTop: 8,
+    alignItems: 'center',
+  },
+
+  contactText: {
+    color: COLORS.dark,
+    fontSize: 11,
+    fontWeight: 'bold',
   },
 
   search: {
     backgroundColor: COLORS.white,
     borderRadius: 12,
     padding: 14,
-    marginBottom: 14
+    marginBottom: 14,
   },
 
   empty: {
@@ -1211,7 +1418,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 30,
     marginBottom: 20,
-    fontSize: 16
+    fontSize: 16,
   },
 
   cartItem: {
@@ -1221,97 +1428,37 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12
+    gap: 12,
   },
 
   remove: {
     color: '#A33B2F',
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   totalBox: {
     backgroundColor: COLORS.light,
     padding: 18,
     borderRadius: 12,
-    marginTop: 10
+    marginTop: 10,
   },
 
   totalText: {
     color: COLORS.dark,
     fontSize: 20,
-    fontWeight: '900'
-  },
-
-  payButton: {
-    backgroundColor: COLORS.brown,
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 10
-  },
-
-  payText: {
-    color: COLORS.white,
-    textAlign: 'center',
-    fontWeight: 'bold'
+    fontWeight: '900',
   },
 
   mutedText: {
     color: COLORS.muted,
-    marginVertical: 8
+    marginVertical: 8,
   },
 
   statusText: {
     color: COLORS.brown,
     fontWeight: 'bold',
     marginVertical: 12,
-    lineHeight: 21
-  },
-
-  messageArea: {
-    flex: 1,
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
-    padding: 12
-  },
-
-  messageBubble: {
-    backgroundColor: COLORS.light,
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 10,
-    alignSelf: 'flex-start',
-    maxWidth: '85%'
-  },
-
-  myMessage: {
-    backgroundColor: '#E6CBAE',
-    alignSelf: 'flex-end'
-  },
-
-  messageSender: {
-    fontWeight: 'bold',
-    color: COLORS.brown,
-    marginBottom: 4
-  },
-
-  messageInputRow: {
-    flexDirection: 'row',
-    marginTop: 10,
-    gap: 8
-  },
-
-  messageInput: {
-    flex: 1,
-    backgroundColor: COLORS.white,
-    padding: 12,
-    borderRadius: 12
-  },
-
-  sendButton: {
-    backgroundColor: COLORS.brown,
-    padding: 12,
-    borderRadius: 12,
-    justifyContent: 'center'
+    lineHeight: 21,
   },
 
   accountCard: {
@@ -1319,14 +1466,14 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     padding: 20,
     alignItems: 'center',
-    marginBottom: 15
+    marginBottom: 15,
   },
 
   field: {
     backgroundColor: COLORS.white,
     padding: 14,
     borderRadius: 12,
-    marginBottom: 12
+    marginBottom: 12,
   },
 
   mainButton: {
@@ -1334,12 +1481,12 @@ const styles = StyleSheet.create({
     padding: 15,
     borderRadius: 12,
     alignItems: 'center',
-    marginBottom: 12
+    marginBottom: 12,
   },
 
   mainButtonText: {
     color: COLORS.white,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   outlineButton: {
@@ -1348,18 +1495,18 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 12,
     alignItems: 'center',
-    marginBottom: 15
+    marginBottom: 15,
   },
 
   outlineButtonText: {
     color: COLORS.brown,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   roleRow: {
     flexDirection: 'row',
     gap: 10,
-    marginBottom: 14
+    marginBottom: 14,
   },
 
   roleButton: {
@@ -1367,18 +1514,18 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 10,
     backgroundColor: COLORS.light,
-    alignItems: 'center'
+    alignItems: 'center',
   },
 
   roleActive: {
     backgroundColor: '#C6A17E',
     borderWidth: 1,
-    borderColor: COLORS.brown
+    borderColor: COLORS.brown,
   },
 
   roleText: {
     color: COLORS.dark,
-    fontWeight: 'bold'
+    fontWeight: 'bold',
   },
 
   navigation: {
@@ -1387,22 +1534,112 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     paddingVertical: 9,
     borderTopWidth: 1,
-    borderColor: COLORS.light
+    borderColor: COLORS.light,
   },
 
   navItem: {
     alignItems: 'center',
-    flex: 1
+    flex: 1,
   },
 
   navText: {
     fontSize: 9,
     color: COLORS.muted,
-    marginTop: 3
+    marginTop: 3,
   },
 
   navActive: {
     color: COLORS.brown,
-    fontWeight: '900'
+    fontWeight: '900',
+  },
+
+  conversationCard: {
+    backgroundColor: COLORS.white,
+    padding: 15,
+    borderRadius: 12,
+    marginBottom: 10,
+  },
+
+  conversationTitle: {
+    color: COLORS.brown,
+    fontWeight: 'bold',
+    fontSize: 16,
+  },
+
+  smallText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    marginTop: 5,
+  },
+
+  conversationHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: 12,
+  },
+
+  backText: {
+    color: COLORS.brown,
+    fontWeight: 'bold',
+  },
+
+  messageArea: {
+    flex: 1,
+    backgroundColor: COLORS.white,
+    borderRadius: 14,
+    padding: 12,
+  },
+
+  messageBubble: {
+    backgroundColor: COLORS.light,
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 10,
+    alignSelf: 'flex-start',
+    maxWidth: '85%',
+  },
+
+  myMessage: {
+    backgroundColor: '#E6CBAE',
+    alignSelf: 'flex-end',
+  },
+
+  messageSender: {
+    fontWeight: 'bold',
+    color: COLORS.brown,
+    marginBottom: 4,
+  },
+
+  messageContent: {
+    color: COLORS.dark,
+  },
+
+  messageDate: {
+    color: COLORS.muted,
+    fontSize: 9,
+    marginTop: 5,
+  },
+
+  messageInputRow: {
+    flexDirection: 'row',
+    marginTop: 10,
+    gap: 8,
+    alignItems: 'flex-end',
+  },
+
+  messageInput: {
+    flex: 1,
+    backgroundColor: COLORS.white,
+    padding: 12,
+    borderRadius: 12,
+    maxHeight: 100,
+  },
+
+  sendButton: {
+    backgroundColor: COLORS.brown,
+    padding: 12,
+    borderRadius: 12,
+    justifyContent: 'center',
   },
 });
